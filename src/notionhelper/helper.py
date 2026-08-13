@@ -1387,6 +1387,8 @@ class NotionHelper:
         max_child_page_depth: int,
         child_page_depth: int,
         visited_page_ids: set[str],
+        export_markdown_dir: Optional[str],
+        overwrite_existing_export: bool,
     ) -> List[Dict[str, Any]]:
         """Fetches child_page blocks with get_page and embeds their page payload."""
         expanded: List[Dict[str, Any]] = []
@@ -1411,6 +1413,8 @@ class NotionHelper:
                         include_transcript=include_transcript,
                         expand_child_pages=True,
                         max_child_page_depth=max_child_page_depth,
+                        export_markdown_dir=export_markdown_dir,
+                        overwrite_existing_export=overwrite_existing_export,
                         _child_page_depth=child_page_depth + 1,
                         _visited_page_ids=visited_page_ids | {child_page_id},
                     )
@@ -1426,6 +1430,8 @@ class NotionHelper:
                     max_child_page_depth=max_child_page_depth,
                     child_page_depth=child_page_depth,
                     visited_page_ids=visited_page_ids,
+                    export_markdown_dir=export_markdown_dir,
+                    overwrite_existing_export=overwrite_existing_export,
                 )
                 block[block_type] = block_payload
 
@@ -1458,6 +1464,21 @@ class NotionHelper:
         walk(blocks)
         return child_pages
 
+    def _export_page_markdown(
+        self,
+        page_id: str,
+        markdown: str,
+        export_markdown_dir: str,
+        overwrite_existing_export: bool = True,
+    ) -> None:
+        """Writes page markdown to `{page_id}.md` in the requested directory."""
+        os.makedirs(export_markdown_dir, exist_ok=True)
+        export_path = os.path.join(export_markdown_dir, f"{page_id}.md")
+        if os.path.exists(export_path) and not overwrite_existing_export:
+            return
+        with open(export_path, "w", encoding="utf-8") as markdown_file:
+            markdown_file.write(markdown)
+
     def get_page(
         self,
         page_id: str,
@@ -1466,6 +1487,8 @@ class NotionHelper:
         include_transcript: bool = False,
         expand_child_pages: bool = True,
         max_child_page_depth: int = 3,
+        export_markdown_dir: Optional[str] = None,
+        overwrite_existing_export: bool = True,
         **kwargs: Any,
     ) -> Dict[str, Any]:
         """Retrieves the JSON of the page properties and an array of blocks on a Notion page given its page_id.
@@ -1480,6 +1503,10 @@ class NotionHelper:
             expand_child_pages (bool): When True, recursively calls get_page for child_page
                 blocks and embeds the result.
             max_child_page_depth (int): Maximum recursion depth for child_page expansion.
+            export_markdown_dir (str | None): Directory where page markdown should be
+                saved as `{page_id}.md`. Works with either return mode.
+            overwrite_existing_export (bool): If False, keeps an existing markdown export
+                instead of writing the file again.
             **kwargs: Deprecated aliases accepted for compatibility:
                 - returnmarkdown
                 - returnMarkdown
@@ -1565,6 +1592,8 @@ class NotionHelper:
                 max_child_page_depth=max_child_page_depth,
                 child_page_depth=child_page_depth,
                 visited_page_ids=visited_page_ids,
+                export_markdown_dir=export_markdown_dir,
+                overwrite_existing_export=overwrite_existing_export,
             )
         child_pages = self._collect_expanded_child_pages(content_blocks) if expand_child_pages else []
 
@@ -1577,6 +1606,19 @@ class NotionHelper:
             )
         else:
             content = content_blocks
+
+        if export_markdown_dir is not None:
+            export_markdown = (
+                content
+                if isinstance(content, str)
+                else self._converter_adapter.blocks_to_markdown(content_blocks)
+            )
+            self._export_page_markdown(
+                page_id,
+                export_markdown,
+                export_markdown_dir,
+                overwrite_existing_export=overwrite_existing_export,
+            )
 
         # Return the properties JSON and blocks content
         result = {"properties": properties, "content": content}

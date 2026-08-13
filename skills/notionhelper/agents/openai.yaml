@@ -1,0 +1,4 @@
+interface:
+  display_name: "NotionHelper"
+  short_description: "Use notionhelper with the Notion API"
+  default_prompt: "Use $notionhelper to create, read, update, and export Notion pages with the notionhelper package."

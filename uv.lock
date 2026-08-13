@@ -457,7 +457,7 @@ wheels = [
 
 [[package]]
 name = "notionhelper"
-version = "0.6.1"
+version = "0.6.3"
 source = { editable = "." }
 dependencies = [
     { name = "mimetype" },

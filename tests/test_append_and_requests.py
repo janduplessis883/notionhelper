@@ -215,6 +215,88 @@ def test_get_page_return_markdown_includes_expanded_child_pages():
     assert result["child_pages"][0]["page"]["content"] == "# Meeting Minutes\n\nChild body"
 
 
+def test_get_page_exports_markdown_text_only(tmp_path):
+    helper = NotionHelper("token")
+
+    with patch.object(NotionHelper, "_make_request") as mock_request:
+        mock_request.side_effect = [
+            {"properties": {"Name": {"title": []}}},
+            {
+                "object": "page_markdown",
+                "markdown": "# Title\n\nBody",
+                "truncated": False,
+                "unknown_block_ids": [],
+            },
+            {"results": [], "has_more": False, "next_cursor": None},
+        ]
+        result = helper.get_page(
+            "page-id",
+            return_markdown=True,
+            export_markdown_dir=str(tmp_path),
+        )
+
+    export_path = tmp_path / "page-id.md"
+
+    assert result["content"] == "# Title\n\nBody"
+    assert export_path.read_text(encoding="utf-8") == "# Title\n\nBody"
+
+
+def test_get_page_exports_markdown_when_returning_json(tmp_path):
+    helper = NotionHelper("token")
+
+    with patch.object(NotionHelper, "_make_request") as mock_request:
+        mock_request.side_effect = [
+            {"properties": {"Name": {"title": []}}},
+            {
+                "results": [
+                    {
+                        "id": "paragraph-id",
+                        "type": "paragraph",
+                        "paragraph": {
+                            "rich_text": [
+                                {"type": "text", "text": {"content": "Body only"}}
+                            ]
+                        },
+                    }
+                ],
+                "has_more": False,
+                "next_cursor": None,
+            },
+        ]
+        result = helper.get_page("page-id", export_markdown_dir=str(tmp_path))
+
+    export_path = tmp_path / "page-id.md"
+
+    assert isinstance(result["content"], list)
+    assert export_path.read_text(encoding="utf-8") == "Body only"
+
+
+def test_get_page_can_skip_existing_markdown_export(tmp_path):
+    helper = NotionHelper("token")
+    export_path = tmp_path / "page-id.md"
+    export_path.write_text("previous export", encoding="utf-8")
+
+    with patch.object(NotionHelper, "_make_request") as mock_request:
+        mock_request.side_effect = [
+            {"properties": {"Name": {"title": []}}},
+            {
+                "object": "page_markdown",
+                "markdown": "# New export",
+                "truncated": False,
+                "unknown_block_ids": [],
+            },
+            {"results": [], "has_more": False, "next_cursor": None},
+        ]
+        helper.get_page(
+            "page-id",
+            return_markdown=True,
+            export_markdown_dir=str(tmp_path),
+            overwrite_existing_export=False,
+        )
+
+    assert export_path.read_text(encoding="utf-8") == "previous export"
+
+
 def test_get_page_raises_on_conflicting_canonical_and_alias_values():
     helper = NotionHelper("token")
 

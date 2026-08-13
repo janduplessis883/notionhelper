@@ -28,6 +28,36 @@ pip install notionhelper
 
 This will also install all the necessary dependencies, including `notion-client`, `pandas`, and `requests`.
 
+## Codex / Agent Skill
+
+This repository includes a Codex skill that teaches agents how to use `notionhelper` correctly with the Notion API, including the database/data source split, markdown endpoints, retries, file uploads, DataFrame conversion, and ML experiment tracking.
+
+The skill lives at:
+
+```text
+skills/notionhelper/
+```
+
+To make the skill available to Codex locally, copy or symlink it into your Codex skills directory:
+
+```bash
+mkdir -p ~/.codex/skills
+ln -s "$(pwd)/skills/notionhelper" ~/.codex/skills/notionhelper
+```
+
+If you prefer copying instead of symlinking:
+
+```bash
+mkdir -p ~/.codex/skills
+cp -R skills/notionhelper ~/.codex/skills/notionhelper
+```
+
+Then invoke it in Codex with:
+
+```text
+Use $notionhelper to create a Notion page from markdown.
+```
+
 ## Authentication
 
 To use the Notion API, you need to create an integration and obtain an integration token.
