@@ -9,7 +9,7 @@ import time
 import logging
 import warnings
 from urllib.parse import urlparse, parse_qs
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 import numpy as np
 
 from .converter_adapter import ConverterAdapter, InternalConverterAdapter, NotionBlockifyAdapter
@@ -51,6 +51,9 @@ class NotionHelper:
 
     notion_search_db(query="", filter_object_type="page"):
         Searches for pages or data sources in Notion.
+
+    search_notion(query, modified_in_last_days=3, return_pages=100):
+        Searches page titles, returning recently modified pages newest first.
 
     notion_get_page(page_id):
         Returns the JSON of the page properties and an array of blocks on a Notion page given its page_id.
@@ -1095,6 +1098,203 @@ class NotionHelper:
         }
         response = self._make_request("POST", url, payload)
         return response.get("results", [])
+
+    def search_notion(
+        self,
+        query: str,
+        modified_in_last_days: Optional[int] = 3,
+        return_pages: int = 100,
+        *,
+        search_in: str = "title",
+        case_sensitive: bool = False,
+        parent_id: Optional[str] = None,
+        sort_direction: str = "descending",
+        include_content: bool = False,
+        return_dataframe: bool = False,
+        max_pages_to_scan: Optional[int] = None,
+    ) -> Union[List[Dict[str, Any]], pd.DataFrame]:
+        """Search accessible pages by title and optionally by exported Markdown.
+
+        Parameters
+        ----------
+        query : str
+            Search text; an empty string matches all candidate pages.
+        modified_in_last_days : int or None, optional
+            Include edits at or after now minus this many 24-hour days (UTC).
+            Defaults to 3. Use None to disable the date filter.
+        return_pages : int, optional
+            Maximum total number of matching pages, default 100. Larger limits
+            are fetched across multiple requests. Zero returns an empty list.
+        search_in : {"title", "body", "both"}, optional
+            Default "title" uses Notion's title search. "body" and "both" scan
+            pages returned by an unfiltered title search, matching a literal
+            substring in exported Markdown (or title for "both"). Body scans
+            need additional API calls and do not search attachments or OCR.
+        case_sensitive : bool, optional
+            Default False. Body/both matching uses Unicode case folding.
+            True also applies a literal case-sensitive filter to title results.
+        parent_id : str or None, optional
+            Restrict to a direct parent page, data source, or database ID.
+            Accepts IDs with or without hyphens; does not traverse descendants.
+        sort_direction : {"ascending", "descending"}, optional
+            Order by last edit time, newest first by default.
+        include_content : bool, optional
+            Add a "content" Markdown string and "content_truncated" boolean
+            to each returned page. Default False preserves raw page objects.
+        return_dataframe : bool, optional
+            Return a pandas DataFrame with flattened page properties and metadata
+            columns notion_page_id, notion_url, notion_last_edited_time. Content
+            columns are notion_content and notion_content_truncated when enabled.
+            These metadata names are reserved and override same-named properties.
+        max_pages_to_scan : int or None, optional
+            Maximum candidate pages examined, before local filters. None scans
+            until enough matches or exhaustion. A reached cap emits a warning
+            if further candidates remain and the result limit is not satisfied.
+
+        Returns
+        -------
+        List[Dict[str, Any]] or pandas.DataFrame
+            Notion page dictionaries. Date filtering is performed locally;
+            pages with missing or invalid edit times are excluded when enabled.
+            Markdown truncation/unknown blocks emit warnings; API errors propagate.
+            Results are limited to pages discoverable through Notion search.
+        """
+        if not isinstance(query, str):
+            raise ValueError("query must be a string")
+        if modified_in_last_days is not None and (
+            isinstance(modified_in_last_days, bool)
+            or not isinstance(modified_in_last_days, int)
+            or modified_in_last_days < 0
+        ):
+            raise ValueError("modified_in_last_days must be a non-negative integer or None")
+        if isinstance(return_pages, bool) or not isinstance(return_pages, int) or return_pages < 0:
+            raise ValueError("return_pages must be a non-negative integer")
+        if search_in not in ("title", "body", "both"):
+            raise ValueError("search_in must be 'title', 'body', or 'both'")
+        if sort_direction not in ("ascending", "descending"):
+            raise ValueError("sort_direction must be 'ascending' or 'descending'")
+        if not isinstance(case_sensitive, bool) or not isinstance(include_content, bool):
+            raise ValueError("case_sensitive and include_content must be booleans")
+        if parent_id is not None and (not isinstance(parent_id, str) or not parent_id.strip()):
+            raise ValueError("parent_id must be a non-empty ID string or None")
+        if max_pages_to_scan is not None and (
+            isinstance(max_pages_to_scan, bool)
+            or not isinstance(max_pages_to_scan, int)
+            or max_pages_to_scan < 1
+        ):
+            raise ValueError("max_pages_to_scan must be a positive integer or None")
+        if not isinstance(return_dataframe, bool):
+            raise ValueError("return_dataframe must be a boolean")
+
+        def finish(pages: List[Dict[str, Any]]) -> Union[List[Dict[str, Any]], pd.DataFrame]:
+            if not return_dataframe:
+                return pages
+            columns = ["notion_page_id", "notion_url", "notion_last_edited_time"]
+            if include_content:
+                columns += ["notion_content", "notion_content_truncated"]
+            records = []
+            for page in pages:
+                row = self._page_properties_to_record(page)
+                row.update(notion_page_id=page.get("id", ""),
+                           notion_url=page.get("url", ""),
+                           notion_last_edited_time=self.normalize_datetime_iso(
+                               page.get("last_edited_time")))
+                if include_content:
+                    row.update(notion_content=page.get("content", ""),
+                               notion_content_truncated=page.get("content_truncated", False))
+                records.append(row)
+            return pd.DataFrame(records) if records else pd.DataFrame(columns=columns)
+
+        if return_pages == 0:
+            return finish([])
+
+        cutoff = (
+            datetime.now(timezone.utc) - timedelta(days=modified_in_last_days)
+            if modified_in_last_days is not None else None
+        )
+        pages: List[Dict[str, Any]] = []
+        scanned = 0
+        needle = query if case_sensitive else query.casefold()
+        normalized_parent = parent_id.replace("-", "").lower() if parent_id else None
+
+        def matches(text: str) -> bool:
+            return needle in (text if case_sensitive else text.casefold())
+
+        def read_content(page: Dict[str, Any]) -> Dict[str, Any]:
+            content = self.get_page_markdown(page["id"])
+            if content.get("truncated") or content.get("unknown_block_ids"):
+                warnings.warn(
+                    f"Markdown for page {page['id']} is incomplete; search may miss matches.",
+                    RuntimeWarning, stacklevel=3,
+                )
+            return content
+
+        cursor = None
+        while len(pages) < return_pages:
+            page_size = min(100, return_pages - len(pages))
+            if max_pages_to_scan is not None:
+                page_size = min(page_size, max_pages_to_scan - scanned)
+            payload = {
+                "query": query if search_in == "title" else "",
+                "filter": {"value": "page", "property": "object"},
+                "sort": {"direction": sort_direction, "timestamp": "last_edited_time"},
+                "page_size": page_size,
+            }
+            if cursor:
+                payload["start_cursor"] = cursor
+            response = self._make_request("POST", "https://api.notion.com/v1/search", payload)
+            for page in response.get("results", []):
+                if max_pages_to_scan is not None and scanned >= max_pages_to_scan:
+                    warnings.warn("max_pages_to_scan reached; search results may be incomplete.",
+                                  RuntimeWarning, stacklevel=2)
+                    return finish(pages)
+                scanned += 1
+                if cutoff is not None:
+                    edited = self.parse_datetime_utc(page.get("last_edited_time"))
+                    if edited is None:
+                        continue
+                    if edited < cutoff:
+                        if sort_direction == "descending":
+                            return finish(pages)
+                        continue
+                if normalized_parent is not None:
+                    parent = page.get("parent", {})
+                    parent_ids = [parent.get(key, "") for key in
+                                  ("page_id", "data_source_id", "database_id")]
+                    if not any(value.replace("-", "").lower() == normalized_parent
+                               for value in parent_ids if isinstance(value, str)):
+                        continue
+                title = "".join(
+                    self._extract_rich_text(prop.get("title", []))
+                    for prop in page.get("properties", {}).values()
+                    if prop.get("type") == "title" or "title" in prop
+                )
+                content = None
+                if query:
+                    if search_in == "title":
+                        if case_sensitive and not matches(title):
+                            continue
+                    elif search_in == "body" or not matches(title):
+                        content = read_content(page)
+                        if not matches(content.get("markdown", "")):
+                            continue
+                if include_content:
+                    if content is None:
+                        content = read_content(page)
+                    page = dict(page, content=content.get("markdown", ""),
+                                content_truncated=bool(content.get("truncated")
+                                                       or content.get("unknown_block_ids")))
+                pages.append(page)
+                if len(pages) == return_pages:
+                    return finish(pages)
+            cursor = response.get("next_cursor")
+            if not response.get("has_more") or not cursor:
+                break
+            if max_pages_to_scan is not None and scanned >= max_pages_to_scan:
+                warnings.warn("max_pages_to_scan reached; search results may be incomplete.",
+                              RuntimeWarning, stacklevel=2)
+                break
+        return finish(pages)
 
     def _blocks_to_markdown(self, blocks: List[Dict[str, Any]]) -> str:
         """Converts Notion blocks to markdown format.

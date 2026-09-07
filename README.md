@@ -622,6 +622,36 @@ The `NotionHelper` class provides the following methods:
 - **`create_database(parent_page_id, database_title, initial_data_source_properties, initial_data_source_title=None)`** - Creates a new database with an initial data source.
 - **`update_data_source(data_source_id, properties=None, title=None, icon=None, in_trash=None, parent=None)`** - Updates the attributes of a specified data source.
 - **`notion_search_db(query="", filter_object_type="page")`** - Searches for pages or data sources in Notion.
+- **`search_notion(query, modified_in_last_days=3, return_pages=100, *, search_in="title", case_sensitive=False, parent_id=None, sort_direction="descending", include_content=False, return_dataframe=False, max_pages_to_scan=None)`** - Searches accessible pages, newest edits first. Defaults to title search over the last 3 days (UTC), returning up to 100 page dictionaries with automatic pagination. Use `modified_in_last_days=None` for any edit date, or `query=""` for all candidate pages.
+
+```python
+pages = helper.search_notion("meeting", modified_in_last_days=3, return_pages=100)
+for page in pages:
+    print(page["id"], page["url"], page["last_edited_time"])
+
+# Search titles and body Markdown, and return flattened properties as a DataFrame.
+df = helper.search_notion(
+    "project budget",
+    modified_in_last_days=None,
+    return_pages=50,
+    search_in="both",
+    include_content=True,
+    return_dataframe=True,
+    max_pages_to_scan=500,
+)
+```
+
+| Argument | Behavior |
+| --- | --- |
+| `search_in` | `"title"` uses Notion title search; `"body"` searches exported Markdown; `"both"` matches either title or Markdown. |
+| `case_sensitive` | Enables literal case-sensitive matching. Body/both searches otherwise use case-insensitive Unicode substring matching. |
+| `parent_id` | Filters by a direct parent page, data source, or database ID, with or without hyphens. Does not include descendants recursively. |
+| `sort_direction` | `"descending"` for newest edits first, or `"ascending"` for oldest first. |
+| `include_content` | Adds `content` (Markdown) and `content_truncated` to returned page dictionaries. |
+| `return_dataframe` | Returns a pandas DataFrame with flattened page properties, `notion_page_id`, `notion_url`, and UTC `notion_last_edited_time`. With content enabled, also includes `notion_content` and `notion_content_truncated`. These metadata names are reserved and override same-named page properties. Empty results retain the metadata columns. |
+| `max_pages_to_scan` | Caps candidates examined before local filters, independently of the number of matches returned. Defaults to `None` (no scan cap). Warns when the cap prevents further searching. |
+
+Body search fetches candidate pages' Markdown through additional API requests because [Notion's search endpoint searches titles](https://developers.notion.com/reference/post-search). It searches literal exported Markdown, including markup and links, rather than rendered text, attachments, or OCR. Results cover pages discoverable by the integration; truncated exports or unknown blocks produce warnings because matches may be missing. API errors propagate rather than silently skipping unreadable pages. The default three-day filter still applies to body searches unless disabled.
 
 ### Page Operations
 - **`new_page_to_data_source(data_source_id, page_properties=None, markdown=None)`** - Adds a new page to a Notion data source, optionally using Notion's native markdown page creation.
