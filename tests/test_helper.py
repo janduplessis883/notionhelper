@@ -102,6 +102,30 @@ def test_get_data_source_pages_as_dataframe_builds_dataframe():
     assert result.loc[0, "Number"] == 42
 
 
+@pytest.mark.parametrize("include_page_ids", [True, False])
+def test_dataframe_includes_body_markdown(include_page_ids):
+    helper = NotionHelper("token")
+    pages = iter([
+        {"id": "page-1", "properties": {
+            "Name": {"type": "title", "title": [{"plain_text": "Test"}]}
+        }},
+        {"id": "page-2", "properties": {}},
+    ])
+    with patch.object(helper, "iter_data_source_pages", return_value=pages), \
+         patch.object(helper, "get_page_markdown", side_effect=[
+             {"markdown": "# Test"}, {"markdown": ""}
+         ]) as read:
+        result = helper.get_data_source_pages_as_dataframe(
+            "source", columns=["Name"], include_page_ids=include_page_ids,
+            include_body_markdown=True, request_timeout=12,
+        )
+
+    assert result["body_markdown"].tolist() == ["# Test", ""]
+    assert ("notion_page_id" in result.columns) == include_page_ids
+    assert [call.args[0] for call in read.call_args_list] == ["page-1", "page-2"]
+    assert read.call_args.kwargs["request_timeout"] == 12
+
+
 def test_upload_file_not_found():
     helper = NotionHelper("token")
 

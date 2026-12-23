@@ -1446,12 +1446,21 @@ class NotionHelper:
 
         return "".join(result)
 
-    def get_page_markdown(self, page_id: str, include_transcript: bool = False) -> Dict[str, Any]:
+    def get_page_markdown(
+        self,
+        page_id: str,
+        include_transcript: bool = False,
+        *,
+        retry_policy: Optional[RetryPolicy] = None,
+        request_timeout: Optional[float] = None,
+    ) -> Dict[str, Any]:
         """Retrieves page content using Notion's native markdown endpoint.
 
         Parameters:
             page_id (str): The Notion page ID.
             include_transcript (bool): Include meeting note transcripts when available.
+            retry_policy (RetryPolicy, optional): Per-call retry policy override.
+            request_timeout (float, optional): Per-call timeout override.
 
         Returns:
             dict: Native page_markdown response containing markdown, truncation info, and unknown block IDs.
@@ -1463,6 +1472,8 @@ class NotionHelper:
             url,
             api_version=MARKDOWN_NOTION_API_VERSION,
             params=params,
+            retry_policy=retry_policy,
+            request_timeout=request_timeout,
         )
 
     def update_page_markdown(
@@ -2083,7 +2094,11 @@ class NotionHelper:
         retry_policy: Optional[RetryPolicy] = None,
         request_timeout: Optional[float] = None,
     ) -> List[Dict[str, Any]]:
-        """Returns all page properties for a data source as JSON objects."""
+        """Returns all page properties for a data source as JSON objects.
+
+        Each returned object includes the page's Notion ID under the key
+        ``notion_page_id`` in addition to the page's properties.
+        """
         pages_json: List[Dict[str, Any]] = []
         for page in self.iter_data_source_pages(
             data_source_id,
@@ -2093,7 +2108,9 @@ class NotionHelper:
         ):
             properties = page.get("properties", {})
             if isinstance(properties, dict):
-                pages_json.append(properties)
+                record = dict(properties)
+                record["notion_page_id"] = page.get("id", "")
+                pages_json.append(record)
         return pages_json
 
     def _page_properties_to_record(
@@ -2228,8 +2245,10 @@ class NotionHelper:
         limit: Optional[int] = None,
         include_page_ids: bool = True,
         utc: bool = True,
+        columns: Optional[List[str]] = None,
         retry_policy: Optional[RetryPolicy] = None,
         request_timeout: Optional[float] = None,
+        include_body_markdown: bool = False,
     ) -> pd.DataFrame:
         """Retrieves all pages from a Notion data source and returns them as a Pandas DataFrame.
 
@@ -2244,8 +2263,13 @@ class NotionHelper:
                                                Defaults to True.
             utc (bool, optional): If True, normalize datetime values to UTC ISO 8601.
                                   Defaults to True.
+            columns (list of str, optional): Specific columns to include in the output DataFrame.
+                                             If specified, only these columns (and 'notion_page_id' if requested)
+                                             will be present.
             retry_policy (RetryPolicy, optional): Per-call retry policy override.
             request_timeout (float, optional): Per-call timeout override.
+            include_body_markdown (bool, optional): Fetch each page body into
+                'body_markdown'. Requires an additional API request per page.
 
         Returns:
             pandas.DataFrame: A DataFrame where each row represents a page with columns corresponding to page properties.
@@ -2255,13 +2279,42 @@ class NotionHelper:
             self.iter_data_source_page_records(
                 data_source_id=data_source_id,
                 limit=limit,
-                include_page_ids=include_page_ids,
+                include_page_ids=include_page_ids or include_body_markdown,
                 utc=utc,
                 retry_policy=retry_policy,
                 request_timeout=request_timeout,
             )
         )
+        if include_body_markdown:
+            for record in records:
+                page_id = record["notion_page_id"]
+                content = self.get_page_markdown(
+                    page_id,
+                    retry_policy=retry_policy,
+                    request_timeout=request_timeout,
+                )
+                if content.get("truncated") or content.get("unknown_block_ids"):
+                    warnings.warn(
+                        f"Markdown for page {page_id} may be incomplete.",
+                        RuntimeWarning,
+                        stacklevel=2,
+                    )
+                record["body_markdown"] = content.get("markdown", "")
+                if not include_page_ids:
+                    record.pop("notion_page_id", None)
         df = pd.DataFrame(records)
+        if include_body_markdown and "body_markdown" not in df.columns:
+            df["body_markdown"] = pd.Series(dtype="object")
+        if columns is not None and not df.empty:
+            # Ensure notion_page_id is preserved if requested/present and specified or kept
+            target_cols = list(columns)
+            if include_body_markdown and "body_markdown" not in target_cols:
+                target_cols.append("body_markdown")
+            if include_page_ids and "notion_page_id" in df.columns and "notion_page_id" not in target_cols:
+                target_cols.insert(0, "notion_page_id")
+            # Only select columns that actually exist in the dataframe
+            existing_cols = [col for col in target_cols if col in df.columns]
+            df = df[existing_cols]
         pd.options.display.float_format = "{:.3f}".format
         return df
 

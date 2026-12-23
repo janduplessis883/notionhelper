@@ -2,6 +2,11 @@
 
 All notable changes to this project are documented in this file.
 
+## [0.6.6] - 2026-12-21
+
+### Added
+- Optional `include_body_markdown` for data source DataFrames, adding a `body_markdown` column.
+
 ## [0.6.1] - 2026-04-11
 
 ### Added
