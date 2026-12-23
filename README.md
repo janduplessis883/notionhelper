@@ -1,6 +1,6 @@
 # NotionHelper
 
-![NotionHelper](https://github.com/janduplessis883/notionhelper/raw/master/images/notionh4.png?raw=true)
+![NotionHelper](https://github.com/janduplessis883/notionhelper/blob/master/images/notionhelper_round.png?raw=true)
 
 `NotionHelper` is a Python library that provides a convenient interface for interacting with the Notion API, specifically designed to leverage the **Notion API Version 2025-09-03** for core objects while also supporting Notion's native **2026-03-11 markdown endpoints**. It simplifies common tasks such as managing databases, data sources, pages, markdown content, and file uploads, allowing you to integrate Notion's powerful features into your applications with ease.
 
